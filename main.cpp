@@ -627,6 +627,30 @@ static void HookSetCentreSize(float v) { centreSize = v; SetCentreSize(v); }
 static void HookSetScale(float v) { fontScale = v; SetScale(v); }
 
 static void* lib;
+
+// تابع‌های کوچیک رو دستکاری نمی‌کنیم؛ فقط آدرسشون تو GOT عوض میشه
+static int hookGot(void* target, void* repl, void** orig) {
+    *orig = target;
+    FILE* f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+    char line[512], perm[5];
+    int count = 0;
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long a, b;
+        if (!strstr(line, "libGTASA.so") || sscanf(line, "%lx-%lx %4s", &a, &b, perm) != 3) continue;
+        if (perm[0] != 'r' || perm[2] == 'x') continue;
+        for (uintptr_t* p = (uintptr_t*)a; p < (uintptr_t*)b; p++) {
+            if ((*p & ~(uintptr_t)1) != ((uintptr_t)target & ~(uintptr_t)1)) continue;
+            void* page = (void*)((uintptr_t)p & ~(uintptr_t)4095);
+            if (mprotect(page, 4096, PROT_READ | PROT_WRITE)) continue;
+            *p = (uintptr_t)repl;
+            if (perm[1] != 'w') mprotect(page, 4096, PROT_READ);
+            count++;
+        }
+    }
+    fclose(f);
+    return count;
+}
 static bool missing;
 
 template <class T> static void sym(T& out, const char* name) {
@@ -667,11 +691,11 @@ ON_MOD_LOAD()
 
     loadTexts();
 
-    aml->Hook(aColor, (void*)HookSetColor, (void**)&SetColor);
-    aml->Hook(aOrient, (void*)HookSetOrientation, (void**)&SetOrientation);
-    aml->Hook(aWrap, (void*)HookSetWrapx, (void**)&SetWrapx);
-    aml->Hook(aCentre, (void*)HookSetCentreSize, (void**)&SetCentreSize);
-    aml->Hook(aScale, (void*)HookSetScale, (void**)&SetScale);
+    if (!hookGot(aColor, (void*)HookSetColor, (void**)&SetColor)) logger->Error("no GOT entry: SetColor");
+    if (!hookGot(aOrient, (void*)HookSetOrientation, (void**)&SetOrientation)) logger->Error("no GOT entry: SetOrientation");
+    if (!hookGot(aWrap, (void*)HookSetWrapx, (void**)&SetWrapx)) logger->Error("no GOT entry: SetWrapx");
+    if (!hookGot(aCentre, (void*)HookSetCentreSize, (void**)&SetCentreSize)) logger->Error("no GOT entry: SetCentreSize");
+    if (!hookGot(aScale, (void*)HookSetScale, (void**)&SetScale)) logger->Error("no GOT entry: SetScale");
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
