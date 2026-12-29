@@ -571,9 +571,22 @@ static Entry credit;
 static int creditScH;
 static bool logoFailed;
 
+// گزارش عیب‌یابی: menu_log.txt تو پوشه دیتا
+static void dbg(const string& line) {
+    static bool first = true;
+    static int count = 0;
+    if (count >= 400) return;
+    FILE* f = fopen((dataDir + "menu_log.txt").c_str(), first ? "w" : "a");
+    if (!f) return;
+    first = false;
+    count++;
+    fprintf(f, "%s\n", line.c_str());
+    fclose(f);
+}
+
 static bool loadLogo(JNIEnv* env) {
     string path = dataDir + "logo.png";
-    if (access(path.c_str(), R_OK) != 0) { logger->Error("logo.png not found in %s", dataDir.c_str()); return false; }
+    if (access(path.c_str(), R_OK) != 0) { logger->Error("logo.png not found in %s", dataDir.c_str()); dbg("logo.png not found"); return false; }
 
     CLS(cFactory, "android/graphics/BitmapFactory");
     CLS(cOpts, "android/graphics/BitmapFactory$Options");
@@ -619,10 +632,9 @@ static bool loadLogo(JNIEnv* env) {
 }
 
 // نوشته پایین منوی اصلی (کاشی انتخاب‌شده)
-static bool isMenuLabel(float x, float y, const char16_t* raw, const Hit* hit, int scW, int scH) {
-    if (orient != 0 || scW <= 0 || scH <= 0) return false;
-    if (y < scH * 0.85f || fabsf(x - scW / 2.0f) > scW * 0.08f) return false;
-    if (hit && hit->fa == u"ادامه") return true;
+static bool isMenuLabel(float y, const char16_t* raw, const Hit* hit, int scH) {
+    if (scH <= 0 || y < scH * 0.75f) return false;
+    if (hit && hit->fa.find(u"ادامه") == 0 && hit->fa.size() <= 8) return true;
     u16string src = stripTokens(raw);
     for (char16_t& c : src) if (c >= 'A' && c <= 'Z') c += 32;
     static const char16_t* labels[] = { u"resume", u"continue", u"start game", u"new game", u"load game",
@@ -645,7 +657,8 @@ static void drawLogo(int scH) {
         }
         jfail(env);
         env->PopLocalFrame(nullptr);
-        if (!ok) { logoFailed = true; logger->Error("logo disabled"); return; }
+        if (!ok) { logoFailed = true; logger->Error("logo disabled"); dbg("logo load failed"); return; }
+        dbg("logo loaded");
         creditScH = scH;
     }
 
@@ -669,7 +682,15 @@ static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
     int scW = rsGlobal ? *(int*)(rsGlobal + 4) : 0;
     int scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
-    if (s && isMenuLabel(x, y, s, hit, scW, scH)) drawLogo(scH);
+    if (s && *s) {
+        static std::unordered_map<u16string, bool> seen;
+        if (seen.size() < 300 && seen.emplace(s, true).second) {
+            char info[96];
+            snprintf(info, sizeof(info), "x=%.0f y=%.0f orient=%d screen=%dx%d | ", x, y, orient, scW, scH);
+            dbg(info + narrow(s));
+        }
+        if (isMenuLabel(y, s, hit, scH)) drawLogo(scH);
+    }
     Prepared p;
     if (!hit || !prepare(x, *hit, p)) { PrintString(x, y, s); return; }
     float left, top;
@@ -810,5 +831,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
+    dbg("mod loaded (logo build 2)");
     logger->Info("loaded");
 }
