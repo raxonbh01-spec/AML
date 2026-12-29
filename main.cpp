@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <time.h>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -198,6 +199,8 @@ static u16string matchTemplate(const u16string& src) {
     for (const Template& t : templates) {
         got.clear();
         if (src.compare(0, t.lit[0].size(), t.lit[0]) != 0) continue;
+        const u16string& tail = t.lit.back();
+        if (src.size() < tail.size() || src.compare(src.size() - tail.size(), tail.size(), tail) != 0) continue;
         if (!matchAt(t, 0, src, t.lit[0].size(), got)) continue;
         u16string fa = t.fa;
         size_t p = 0, n = 0;
@@ -327,7 +330,7 @@ static Parsed parseTags(const u16string& s, RGB base, int iconSpaces) {
 static jint argb(RGB c) { return (jint)(0xff000000u | (c.r << 16) | (c.g << 8) | c.b); }
 
 struct Icon { float x, y; u16string tag; };
-struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; };
+struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; uint32_t used; bool wrapped; };
 
 static jobject typeface;
 static bool failed;
@@ -494,15 +497,69 @@ static bool render(JNIEnv* env, const u16string& fa, int size, RGB base, int ali
     out.sprite = out.texture;
     out.w = w; out.h = h;
     out.textW = (float)layoutW; out.textH = (float)textH;
+    out.wrapped = (int)ceilf(dw) + 2 > maxW;
     return true;
 }
 
 static std::unordered_map<u16string, Entry> cache;
 
-struct Prepared { Entry* e; int size, align, scW, scH; };
+// گزارش: perf_log.txt تو پوشه دیتا
+static void dbg(const string& line) {
+    static bool first = true;
+    static int count = 0;
+    if (count >= 400) return;
+    FILE* f = fopen((dataDir + "perf_log.txt").c_str(), first ? "w" : "a");
+    if (!f) return;
+    first = false;
+    count++;
+    fprintf(f, "%s\n", line.c_str());
+    fclose(f);
+}
+
+static double nowMs() {
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000.0 + t.tv_nsec / 1e6;
+}
+
+struct Prepared { Entry* e; int size, align, scW, scH; uint32_t tint; };
+
+// تگ رنگ داره؟ اگه نه، متن سفید ساخته میشه و موقع کشیدن رنگ می‌خوره
+static bool hasColorTag(const u16string& s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] != '~') continue;
+        size_t e = s.find(u'~', i + 1);
+        if (e == u16string::npos) break;
+        if (e - i == 2 && (s[i + 1] | 0x20) != 'n') return true;
+        i = e;
+    }
+    return false;
+}
+
+static u16string cacheKey(int size, uint32_t rgb, int align, int maxW, const u16string& text) {
+    char head[64];
+    snprintf(head, sizeof(head), "%d,%06x,%d,%d|", size, rgb, align, maxW);
+    u16string key;
+    for (const char* c = head; *c; c++) key += (char16_t)*c;
+    return key + text;
+}
+
+// فقط قدیمی‌ترین‌ها پاک میشن، نه کل کش
+static void trimCache() {
+    if (cache.size() < 384) return;
+    std::vector<uint32_t> ages;
+    for (auto& kv : cache) ages.push_back(kv.second.used);
+    std::nth_element(ages.begin(), ages.begin() + 32, ages.end());
+    uint32_t limit = ages[32];
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it->second.used < limit) { TextureDestroy(it->second.texture); it = cache.erase(it); }
+        else ++it;
+    }
+}
 
 static bool prepare(float x, const Hit& hit, Prepared& p) {
     p.size = std::max(16, (int)lroundf(GetHeight(false)));
+    p.size += p.size & 1; // انیمیشن اندازه، هر پیکسل یه تکسچر جدید نسازه
     p.scW = rsGlobal ? *(int*)(rsGlobal + 4) : 0;
     p.scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
     p.align = orient;
@@ -512,29 +569,39 @@ static bool prepare(float x, const Hit& hit, Prepared& p) {
         float w = orient == 0 ? centreSize : wrapX - x;
         if (!(w > p.size * 6 && w <= p.scW)) w = orient == 0 ? p.scW * 0.8f : orient == 2 ? x : p.scW - x;
         maxW = (int)lroundf(std::max(p.size * 6.0f, std::min(w, (float)(p.scW - p.size))));
+        maxW = std::max(32, maxW & ~31);
     }
-    RGB base = {(uint8_t)color, (uint8_t)(color >> 8), (uint8_t)(color >> 16)};
+    bool colored = hasColorTag(hit.fa);
+    uint32_t rgb = colored ? color & 0xffffff : 0xffffff;
+    p.tint = colored ? 0xffffff : color & 0xffffff;
+    RGB base = {(uint8_t)rgb, (uint8_t)(rgb >> 8), (uint8_t)(rgb >> 16)};
 
-    char head[64];
-    snprintf(head, sizeof(head), "%d,%06x,%d,%d|", p.size, color & 0xffffff, p.align, maxW);
-    u16string key;
-    for (const char* c = head; *c; c++) key += (char16_t)*c;
-    key += hit.fa;
-
-    auto it = cache.find(key);
-    if (it == cache.end()) {
-        if (cache.size() > 256) { // حافظه پر نشه
-            for (auto& kv : cache) TextureDestroy(kv.second.texture);
-            cache.clear();
+    static uint32_t tick = 0;
+    // متنی که تو یه خط جا شده، با هر عرضی که توش جا بشه همونه
+    u16string shortKey = cacheKey(p.size, rgb, p.align, 0, hit.fa);
+    auto it = cache.find(shortKey);
+    if (it == cache.end() || it->second.textW > maxW) {
+        u16string key = cacheKey(p.size, rgb, p.align, maxW, hit.fa);
+        it = cache.find(key);
+        if (it == cache.end()) {
+            trimCache();
+            JNIEnv* env = aml->GetJNIEnvironment();
+            if (!env || env->PushLocalFrame(64) != 0) return false;
+            Entry e{};
+            double start = nowMs();
+            bool ok = render(env, hit.fa, p.size, base, p.align, maxW, e);
+            double ms = nowMs() - start;
+            env->PopLocalFrame(nullptr);
+            if (!ok) { failed = true; logger->Error("render failed, Persian text disabled"); return false; }
+            if (ms > 30) {
+                char info[96];
+                snprintf(info, sizeof(info), "slow %.0f ms size=%d tex=%dx%d | ", ms, p.size, e.w, e.h);
+                dbg(info + narrow(hit.fa));
+            }
+            it = cache.emplace(e.wrapped ? key : shortKey, e).first;
         }
-        JNIEnv* env = aml->GetJNIEnvironment();
-        if (!env || env->PushLocalFrame(64) != 0) return false;
-        Entry e{};
-        bool ok = render(env, hit.fa, p.size, base, p.align, maxW, e);
-        env->PopLocalFrame(nullptr);
-        if (!ok) { failed = true; logger->Error("render failed, Persian text disabled"); return false; }
-        it = cache.emplace(key, e).first;
     }
+    it->second.used = ++tick;
     p.e = &it->second;
     return true;
 }
@@ -573,19 +640,6 @@ static Logo logo;
 static Entry credit;
 static int creditScH;
 static bool logoFailed;
-
-// گزارش عیب‌یابی: menu_log.txt تو پوشه دیتا
-static void dbg(const string& line) {
-    static bool first = true;
-    static int count = 0;
-    if (count >= 400) return;
-    FILE* f = fopen((dataDir + "menu_log.txt").c_str(), first ? "w" : "a");
-    if (!f) return;
-    first = false;
-    count++;
-    fprintf(f, "%s\n", line.c_str());
-    fclose(f);
-}
 
 static bool loadLogo(JNIEnv* env) {
     string path = dataDir + "logo.png";
@@ -695,19 +749,10 @@ static void drawLogo(int scH) {
 // ---------- هوک‌ها ----------
 static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
-    int scW = rsGlobal ? *(int*)(rsGlobal + 4) : 0;
     int scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
     if (s && *s) {
-        static std::unordered_map<u16string, bool> seen;
-        if (seen.size() < 300 && seen.emplace(s, true).second) {
-            char info[96];
-            snprintf(info, sizeof(info), "x=%.0f y=%.0f orient=%d screen=%dx%d | ", x, y, orient, scW, scH);
-            dbg(info + narrow(s));
-        }
         if (isMenuLabel(y, s, hit, scH)) {
             bool inGame = FindPlayerPed && FindPlayerPed(-1) != nullptr;
-            static int last = -1;
-            if (last != (int)inGame) { last = inGame; dbg(inGame ? "menu: in game, logo hidden" : "menu: main, logo shown"); }
             if (!inGame) drawLogo(scH);
         }
     }
@@ -724,7 +769,7 @@ static void HookPrintString(float x, float y, char16_t* s) {
         DrawRect(&box, &black);
     }
     draw(e, left - 4 + 2, top - 4 + 2, alpha);
-    draw(e, left - 4, top - 4, alpha | 0x00ffffff);
+    draw(e, left - 4, top - 4, alpha | p.tint);
 
     if (!e.icons.empty()) { // آیکون‌ها رو خود بازی می‌کشه
         float saved = fontScale;
@@ -853,6 +898,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (logo build 5)");
+    dbg("mod loaded (build 6)");
     logger->Info("loaded");
 }
