@@ -563,6 +563,7 @@ static const float LOGO_LEFT   = 0.154f;  // فاصله لوگو از چپ
 static const float LOGO_BOTTOM = 0.086f;  // فاصله لوگو از پایین
 static const float LOGO_HEIGHT = 0.255f;  // ارتفاع لوگو
 static const float CREDIT_SIZE = 0.050f;  // اندازه نوشته بالای لوگو
+static const float CREDIT_SHIFT = -0.080f; // جابه‌جایی افقی نوشته (منفی = چپ، مثبت = راست)
 static const float CREDIT_GAP  = 0.008f;  // فاصله نوشته تا لوگو
 static const RGB CREDIT_COLOR = {255, 165, 0};  // رنگ نوشته (قرمز، سبز، آبی)
 static const char16_t* CREDIT_TEXT = u"ترجمه شده توسط";
@@ -685,7 +686,7 @@ static void drawLogo(int scH) {
     void* sprite = logo.texture;
     SpriteDraw(&sprite, &r, &white);
 
-    float cl = left + (logo.w * k - credit.textW) / 2;
+    float cl = left + (logo.w * k - credit.textW) / 2 + scH * CREDIT_SHIFT;
     float ct = top - credit.textH - scH * CREDIT_GAP;
     draw(credit, cl - 4 + 2, ct - 4 + 2, alpha);   // سایه
     draw(credit, cl - 4, ct - 4, white);
@@ -852,6 +853,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (logo build 4)");
+    dbg("mod loaded (logo build 5)");
     logger->Info("loaded");
 }
