@@ -564,6 +564,7 @@ static const float LOGO_BOTTOM = 0.086f;  // فاصله لوگو از پایین
 static const float LOGO_HEIGHT = 0.255f;  // ارتفاع لوگو
 static const float CREDIT_SIZE = 0.050f;  // اندازه نوشته بالای لوگو
 static const float CREDIT_GAP  = 0.008f;  // فاصله نوشته تا لوگو
+static const RGB CREDIT_COLOR = {255, 165, 0};  // رنگ نوشته (قرمز، سبز، آبی)
 static const char16_t* CREDIT_TEXT = u"ترجمه شده توسط";
 
 struct Logo { void* texture; int w, h, texW, texH; };
@@ -666,8 +667,7 @@ static void drawLogo(int scH) {
         if (ok) {
             if (credit.texture) TextureDestroy(credit.texture);
             credit = Entry{};
-            RGB white = {255, 255, 255};
-            ok = render(env, CREDIT_TEXT, std::max(16, (int)lroundf(scH * CREDIT_SIZE)), white, 0, 1600, credit);
+            ok = render(env, CREDIT_TEXT, std::max(16, (int)lroundf(scH * CREDIT_SIZE)), CREDIT_COLOR, 0, 1600, credit);
         }
         jfail(env);
         env->PopLocalFrame(nullptr);
@@ -852,6 +852,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (logo build 3)");
+    dbg("mod loaded (logo build 4)");
     logger->Info("loaded");
 }
