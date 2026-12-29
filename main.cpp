@@ -556,9 +556,120 @@ static void draw(Entry& e, float left, float top, uint32_t packed) {
     SpriteDraw(&sprite, &r, &packed);
 }
 
+// ---------- لوگوی مترجم تو منو ----------
+// همه اندازه‌ها نسبت به ارتفاع صفحه
+static const float LOGO_LEFT   = 0.154f;  // فاصله لوگو از چپ
+static const float LOGO_BOTTOM = 0.086f;  // فاصله لوگو از پایین
+static const float LOGO_HEIGHT = 0.255f;  // ارتفاع لوگو
+static const float CREDIT_SIZE = 0.050f;  // اندازه نوشته بالای لوگو
+static const float CREDIT_GAP  = 0.008f;  // فاصله نوشته تا لوگو
+static const char16_t* CREDIT_TEXT = u"ترجمه شده توسط";
+
+struct Logo { void* texture; int w, h, texW, texH; };
+static Logo logo;
+static Entry credit;
+static int creditScH;
+static bool logoFailed;
+
+static bool loadLogo(JNIEnv* env) {
+    string path = dataDir + "logo.png";
+    if (access(path.c_str(), R_OK) != 0) { logger->Error("logo.png not found in %s", dataDir.c_str()); return false; }
+
+    CLS(cFactory, "android/graphics/BitmapFactory");
+    CLS(cOpts, "android/graphics/BitmapFactory$Options");
+    CLS(cBitmap, "android/graphics/Bitmap");
+    CLS(cConfig, "android/graphics/Bitmap$Config");
+    MID(optsNew, cOpts, "<init>", "()V");
+    jobject opts = env->NewObject(cOpts, optsNew);
+    CHECK();
+    env->SetBooleanField(opts, env->GetFieldID(cOpts, "inPremultiplied", "Z"), JNI_FALSE);
+    env->SetObjectField(opts, env->GetFieldID(cOpts, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;"),
+        env->GetStaticObjectField(cConfig, env->GetStaticFieldID(cConfig, "ARGB_8888", "Landroid/graphics/Bitmap$Config;")));
+    CHECK();
+    SMID(decode, cFactory, "decodeFile", "(Ljava/lang/String;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
+    jobject bmp = env->CallStaticObjectMethod(cFactory, decode, env->NewStringUTF(path.c_str()), opts);
+    CHECK();
+    if (!bmp) return false;
+
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bmp, &info) != 0 || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return false;
+    if (info.width == 0 || info.height == 0 || info.width > 2048 || info.height > 2048) {
+        logger->Error("logo.png must be at most 2048x2048");
+        return false;
+    }
+    int tw = pow2((float)info.width), th = pow2((float)info.height);
+    void* raster = RasterCreate(tw, th, 32, 0x504);
+    if (!raster) return false;
+    uint8_t* dst = RasterLock(raster, 0, 5);
+    void* pixels = nullptr;
+    bool copied = dst && AndroidBitmap_lockPixels(env, bmp, &pixels) == 0;
+    if (copied) {
+        memset(dst, 0, (size_t)tw * th * 4);
+        for (uint32_t i = 0; i < info.height; i++)
+            memcpy(dst + (size_t)(th - 1 - i) * tw * 4, (uint8_t*)pixels + (size_t)i * info.stride, (size_t)info.width * 4);
+        AndroidBitmap_unlockPixels(env, bmp);
+    }
+    RasterUnlock(raster);
+    MID(recycle, cBitmap, "recycle", "()V");
+    env->CallVoidMethod(bmp, recycle);
+    CHECK();
+    if (!copied) return false;
+    logo = {TextureCreate(raster), (int)info.width, (int)info.height, tw, th};
+    return logo.texture != nullptr;
+}
+
+// نوشته پایین منوی اصلی (کاشی انتخاب‌شده)
+static bool isMenuLabel(float x, float y, const char16_t* raw, const Hit* hit, int scW, int scH) {
+    if (orient != 0 || scW <= 0 || scH <= 0) return false;
+    if (y < scH * 0.85f || fabsf(x - scW / 2.0f) > scW * 0.08f) return false;
+    if (hit && hit->fa == u"ادامه") return true;
+    u16string src = stripTokens(raw);
+    for (char16_t& c : src) if (c >= 'A' && c <= 'Z') c += 32;
+    static const char16_t* labels[] = { u"resume", u"continue", u"start game", u"new game", u"load game",
+                                        u"settings", u"options", u"stats", u"social club", u"info" };
+    for (const char16_t* l : labels) if (src == l) return true;
+    return false;
+}
+
+static void drawLogo(int scH) {
+    if (logoFailed) return;
+    if (!logo.texture || creditScH != scH) {
+        JNIEnv* env = aml->GetJNIEnvironment();
+        if (!env || env->PushLocalFrame(64) != 0) return;
+        bool ok = logo.texture || loadLogo(env);
+        if (ok) {
+            if (credit.texture) TextureDestroy(credit.texture);
+            credit = Entry{};
+            RGB white = {255, 255, 255};
+            ok = render(env, CREDIT_TEXT, std::max(16, (int)lroundf(scH * CREDIT_SIZE)), white, 0, 1600, credit);
+        }
+        jfail(env);
+        env->PopLocalFrame(nullptr);
+        if (!ok) { logoFailed = true; logger->Error("logo disabled"); return; }
+        creditScH = scH;
+    }
+
+    uint32_t alpha = color & 0xff000000;
+    float k = scH * LOGO_HEIGHT / logo.h;
+    float left = scH * LOGO_LEFT;
+    float top = scH * (1.0f - LOGO_BOTTOM - LOGO_HEIGHT);
+    CRect r = {{left, top, left + logo.texW * k, top + logo.texH * k}};
+    uint32_t white = alpha | 0x00ffffff;
+    void* sprite = logo.texture;
+    SpriteDraw(&sprite, &r, &white);
+
+    float cl = left + (logo.w * k - credit.textW) / 2;
+    float ct = top - credit.textH - scH * CREDIT_GAP;
+    draw(credit, cl - 4 + 2, ct - 4 + 2, alpha);   // سایه
+    draw(credit, cl - 4, ct - 4, white);
+}
+
 // ---------- هوک‌ها ----------
 static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
+    int scW = rsGlobal ? *(int*)(rsGlobal + 4) : 0;
+    int scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
+    if (s && isMenuLabel(x, y, s, hit, scW, scH)) drawLogo(scH);
     Prepared p;
     if (!hit || !prepare(x, *hit, p)) { PrintString(x, y, s); return; }
     float left, top;
