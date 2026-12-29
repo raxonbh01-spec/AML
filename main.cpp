@@ -46,6 +46,7 @@ static void* (*RasterUnlock)(void*);
 static void* (*TextureCreate)(void*);
 static int   (*TextureDestroy)(void*);
 static uint8_t* rsGlobal;
+static void* (*FindPlayerPed)(int);
 
 // ---------- وضعیت فونت ----------
 static uint32_t color = 0xffffffff;
@@ -615,11 +616,24 @@ static bool loadLogo(JNIEnv* env) {
     if (!raster) return false;
     uint8_t* dst = RasterLock(raster, 0, 5);
     void* pixels = nullptr;
+    int cw = 0, ch = 0;
     bool copied = dst && AndroidBitmap_lockPixels(env, bmp, &pixels) == 0;
     if (copied) {
         memset(dst, 0, (size_t)tw * th * 4);
-        for (uint32_t i = 0; i < info.height; i++)
-            memcpy(dst + (size_t)(th - 1 - i) * tw * 4, (uint8_t*)pixels + (size_t)i * info.stride, (size_t)info.width * 4);
+        uint32_t x0 = info.width, y0 = info.height, x1 = 0, y1 = 0;
+        for (uint32_t i = 0; i < info.height; i++) {
+            const uint8_t* row = (const uint8_t*)pixels + (size_t)i * info.stride;
+            for (uint32_t j = 0; j < info.width; j++) {
+                if (row[j * 4 + 3] <= 16) continue;
+                x0 = std::min(x0, j); x1 = std::max(x1, j + 1);
+                y0 = std::min(y0, i); y1 = std::max(y1, i + 1);
+            }
+        }
+        if (x1 <= x0 || y1 <= y0) { x0 = y0 = 0; x1 = info.width; y1 = info.height; }
+        cw = (int)(x1 - x0); ch = (int)(y1 - y0);
+        for (int i = 0; i < ch; i++)
+            memcpy(dst + (size_t)(th - 1 - i) * tw * 4,
+                   (uint8_t*)pixels + (size_t)(y0 + i) * info.stride + x0 * 4, (size_t)cw * 4);
         AndroidBitmap_unlockPixels(env, bmp);
     }
     RasterUnlock(raster);
@@ -627,7 +641,7 @@ static bool loadLogo(JNIEnv* env) {
     env->CallVoidMethod(bmp, recycle);
     CHECK();
     if (!copied) return false;
-    logo = {TextureCreate(raster), (int)info.width, (int)info.height, tw, th};
+    logo = {TextureCreate(raster), cw, ch, tw, th};
     return logo.texture != nullptr;
 }
 
@@ -689,7 +703,12 @@ static void HookPrintString(float x, float y, char16_t* s) {
             snprintf(info, sizeof(info), "x=%.0f y=%.0f orient=%d screen=%dx%d | ", x, y, orient, scW, scH);
             dbg(info + narrow(s));
         }
-        if (isMenuLabel(y, s, hit, scH)) drawLogo(scH);
+        if (isMenuLabel(y, s, hit, scH)) {
+            bool inGame = FindPlayerPed && FindPlayerPed(-1) != nullptr;
+            static int last = -1;
+            if (last != (int)inGame) { last = inGame; dbg(inGame ? "menu: in game, logo hidden" : "menu: main, logo shown"); }
+            if (!inGame) drawLogo(scH);
+        }
     }
     Prepared p;
     if (!hit || !prepare(x, *hit, p)) { PrintString(x, y, s); return; }
@@ -820,6 +839,8 @@ ON_MOD_LOAD()
     sym(TextureDestroy, "_Z16RwTextureDestroyP9RwTexture");
     rsGlobal = (uint8_t*)aml->GetSym(lib, "RsGlobal");
     if (missing) return;
+    FindPlayerPed = reinterpret_cast<void* (*)(int)>(aml->GetSym(lib, "_Z13FindPlayerPedi"));
+    if (!FindPlayerPed) dbg("FindPlayerPed not found");
 
     loadTexts();
 
@@ -831,6 +852,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (logo build 2)");
+    dbg("mod loaded (logo build 3)");
     logger->Info("loaded");
 }
