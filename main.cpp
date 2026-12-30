@@ -332,7 +332,7 @@ static Parsed parseTags(const u16string& s, RGB base, int iconSpaces) {
 static jint argb(RGB c) { return (jint)(0xff000000u | (c.r << 16) | (c.g << 8) | c.b); }
 
 struct Icon { float x, y; u16string tag; };
-struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; uint32_t used; bool wrapped; };
+struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; uint32_t used; bool wrapped; bool logged; };
 
 static jobject typeface;
 static bool failed;
@@ -766,6 +766,13 @@ static void HookPrintString(float x, float y, char16_t* s) {
     float left, top;
     place(x, y, p, left, top);
     Entry& e = *p.e;
+    if (!e.logged) { // برای پیدا کردن متن‌هایی که روی هم میفتن
+        e.logged = true;
+        char info[192];
+        snprintf(info, sizeof(info), "pos x=%.0f y=%.0f left=%.0f top=%.0f orient=%d wrap=%.0f centre=%.0f scale=%.2f size=%d text=%.0fx%.0f screen=%dx%d | ",
+                 x, y, left, top, p.align, wrapX, centreSize, fontScale, p.size, e.textW, e.textH, p.scW, p.scH);
+        dbg(info + narrow(s) + " => " + narrow(hit->fa));
+    }
     uint32_t alpha = color & 0xff000000;
     if (p.align == 0 && p.scH > 0 && top > p.scH * 0.6f) {
         CRect box = {{left - p.size * 0.4f, top - p.size * 0.1f,
@@ -903,6 +910,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (build 7)");
+    dbg("mod loaded (build 8)");
     logger->Info("loaded");
 }
