@@ -721,6 +721,17 @@ static void drawLogo(int scH) {
     draw(credit, cl - 4, ct - 4, white);
 }
 
+// رتبه مسابقه (1ST, 2ND, ...) که بالای زمان رکورد نوشته میشه
+static const float RANK_LIFT = 0.35f;  // چقدر بالا بره (نسبت به اندازه فونت)
+static bool isRank(const char16_t* raw) {
+    u16string src = stripTokens(raw);
+    size_t n = 0;
+    while (n < src.size() && src[n] >= '0' && src[n] <= '9') n++;
+    if (n == 0 || n > 2) return false;
+    u16string end = src.substr(n);
+    return end == u"ST" || end == u"ND" || end == u"RD" || end == u"TH";
+}
+
 // ---------- هوک‌ها ----------
 static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
@@ -735,6 +746,7 @@ static void HookPrintString(float x, float y, char16_t* s) {
     if (!hit || !prepare(x, *hit, p)) { PrintString(x, y, s); return; }
     float left, top;
     place(x, y, p, left, top);
+    if (p.align == 2 && isRank(s)) top -= roundf(p.size * RANK_LIFT); // تا به زمان زیرش نچسبه
     Entry& e = *p.e;
     uint32_t alpha = color & 0xff000000;
     if (p.align == 0 && p.scH > 0 && top > p.scH * 0.6f) {
