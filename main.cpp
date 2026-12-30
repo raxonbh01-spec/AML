@@ -15,6 +15,8 @@
 #include <vector>
 #include <unordered_map>
 
+#include "logo_data.h"
+
 MYMOD(net.gtasa.persian, GTASA Persian, 1.0, user)
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -46,6 +48,7 @@ static void* (*RasterUnlock)(void*);
 static void* (*TextureCreate)(void*);
 static int   (*TextureDestroy)(void*);
 static uint8_t* rsGlobal;
+static void* (*FindPlayerPed)(int);
 
 // ---------- وضعیت فونت ----------
 static uint32_t color = 0xffffffff;
@@ -197,6 +200,8 @@ static u16string matchTemplate(const u16string& src) {
     for (const Template& t : templates) {
         got.clear();
         if (src.compare(0, t.lit[0].size(), t.lit[0]) != 0) continue;
+        const u16string& tail = t.lit.back();
+        if (src.size() < tail.size() || src.compare(src.size() - tail.size(), tail.size(), tail) != 0) continue;
         if (!matchAt(t, 0, src, t.lit[0].size(), got)) continue;
         u16string fa = t.fa;
         size_t p = 0, n = 0;
@@ -326,7 +331,7 @@ static Parsed parseTags(const u16string& s, RGB base, int iconSpaces) {
 static jint argb(RGB c) { return (jint)(0xff000000u | (c.r << 16) | (c.g << 8) | c.b); }
 
 struct Icon { float x, y; u16string tag; };
-struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; };
+struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; uint32_t used; bool wrapped; };
 
 static jobject typeface;
 static bool failed;
@@ -493,12 +498,46 @@ static bool render(JNIEnv* env, const u16string& fa, int size, RGB base, int ali
     out.sprite = out.texture;
     out.w = w; out.h = h;
     out.textW = (float)layoutW; out.textH = (float)textH;
+    out.wrapped = (int)ceilf(dw) + 2 > maxW;
     return true;
 }
 
 static std::unordered_map<u16string, Entry> cache;
 
-struct Prepared { Entry* e; int size, align, scW, scH; };
+struct Prepared { Entry* e; int size, align, scW, scH; uint32_t tint; };
+
+// تگ رنگ داره؟ اگه نه، متن سفید ساخته میشه و موقع کشیدن رنگ می‌خوره
+static bool hasColorTag(const u16string& s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] != '~') continue;
+        size_t e = s.find(u'~', i + 1);
+        if (e == u16string::npos) break;
+        if (e - i == 2 && (s[i + 1] | 0x20) != 'n') return true;
+        i = e;
+    }
+    return false;
+}
+
+static u16string cacheKey(int size, uint32_t rgb, int align, int maxW, const u16string& text) {
+    char head[64];
+    snprintf(head, sizeof(head), "%d,%06x,%d,%d|", size, rgb, align, maxW);
+    u16string key;
+    for (const char* c = head; *c; c++) key += (char16_t)*c;
+    return key + text;
+}
+
+// فقط قدیمی‌ترین‌ها پاک میشن، نه کل کش
+static void trimCache() {
+    if (cache.size() < 384) return;
+    std::vector<uint32_t> ages;
+    for (auto& kv : cache) ages.push_back(kv.second.used);
+    std::nth_element(ages.begin(), ages.begin() + 32, ages.end());
+    uint32_t limit = ages[32];
+    for (auto it = cache.begin(); it != cache.end();) {
+        if (it->second.used < limit) { TextureDestroy(it->second.texture); it = cache.erase(it); }
+        else ++it;
+    }
+}
 
 static bool prepare(float x, const Hit& hit, Prepared& p) {
     p.size = std::max(16, (int)lroundf(GetHeight(false)));
@@ -512,28 +551,30 @@ static bool prepare(float x, const Hit& hit, Prepared& p) {
         if (!(w > p.size * 6 && w <= p.scW)) w = orient == 0 ? p.scW * 0.8f : orient == 2 ? x : p.scW - x;
         maxW = (int)lroundf(std::max(p.size * 6.0f, std::min(w, (float)(p.scW - p.size))));
     }
-    RGB base = {(uint8_t)color, (uint8_t)(color >> 8), (uint8_t)(color >> 16)};
+    bool colored = hasColorTag(hit.fa);
+    uint32_t rgb = colored ? color & 0xffffff : 0xffffff;
+    p.tint = colored ? 0xffffff : color & 0xffffff;
+    RGB base = {(uint8_t)rgb, (uint8_t)(rgb >> 8), (uint8_t)(rgb >> 16)};
 
-    char head[64];
-    snprintf(head, sizeof(head), "%d,%06x,%d,%d|", p.size, color & 0xffffff, p.align, maxW);
-    u16string key;
-    for (const char* c = head; *c; c++) key += (char16_t)*c;
-    key += hit.fa;
-
-    auto it = cache.find(key);
-    if (it == cache.end()) {
-        if (cache.size() > 256) { // حافظه پر نشه
-            for (auto& kv : cache) TextureDestroy(kv.second.texture);
-            cache.clear();
+    static uint32_t tick = 0;
+    // متنی که تو یه خط جا شده، با هر عرضی که توش جا بشه همونه
+    u16string shortKey = cacheKey(p.size, rgb, p.align, 0, hit.fa);
+    auto it = cache.find(shortKey);
+    if (it == cache.end() || it->second.textW > maxW) {
+        u16string key = cacheKey(p.size, rgb, p.align, maxW, hit.fa);
+        it = cache.find(key);
+        if (it == cache.end()) {
+            trimCache();
+            JNIEnv* env = aml->GetJNIEnvironment();
+            if (!env || env->PushLocalFrame(64) != 0) return false;
+            Entry e{};
+            bool ok = render(env, hit.fa, p.size, base, p.align, maxW, e);
+            env->PopLocalFrame(nullptr);
+            if (!ok) { failed = true; logger->Error("render failed, Persian text disabled"); return false; }
+            it = cache.emplace(e.wrapped ? key : shortKey, e).first;
         }
-        JNIEnv* env = aml->GetJNIEnvironment();
-        if (!env || env->PushLocalFrame(64) != 0) return false;
-        Entry e{};
-        bool ok = render(env, hit.fa, p.size, base, p.align, maxW, e);
-        env->PopLocalFrame(nullptr);
-        if (!ok) { failed = true; logger->Error("render failed, Persian text disabled"); return false; }
-        it = cache.emplace(key, e).first;
     }
+    it->second.used = ++tick;
     p.e = &it->second;
     return true;
 }
@@ -556,9 +597,140 @@ static void draw(Entry& e, float left, float top, uint32_t packed) {
     SpriteDraw(&sprite, &r, &packed);
 }
 
+// ---------- لوگوی مترجم تو منو ----------
+// همه اندازه‌ها نسبت به ارتفاع صفحه
+static const float LOGO_LEFT   = 0.154f;  // فاصله لوگو از چپ
+static const float LOGO_BOTTOM = 0.086f;  // فاصله لوگو از پایین
+static const float LOGO_HEIGHT = 0.255f;  // ارتفاع لوگو
+static const float CREDIT_SIZE = 0.050f;  // اندازه نوشته بالای لوگو
+static const float CREDIT_SHIFT = -0.080f; // جابه‌جایی افقی نوشته (منفی = چپ، مثبت = راست)
+static const float CREDIT_GAP  = 0.008f;  // فاصله نوشته تا لوگو
+static const RGB CREDIT_COLOR = {255, 165, 0};  // رنگ نوشته (قرمز، سبز، آبی)
+static const char16_t* CREDIT_TEXT = u"ترجمه شده توسط";
+
+struct Logo { void* texture; int w, h, texW, texH; };
+static Logo logo;
+static Entry credit;
+static int creditScH;
+static bool logoFailed;
+
+static bool loadLogo(JNIEnv* env) {
+    CLS(cFactory, "android/graphics/BitmapFactory");
+    CLS(cOpts, "android/graphics/BitmapFactory$Options");
+    CLS(cBitmap, "android/graphics/Bitmap");
+    CLS(cConfig, "android/graphics/Bitmap$Config");
+    MID(optsNew, cOpts, "<init>", "()V");
+    jobject opts = env->NewObject(cOpts, optsNew);
+    CHECK();
+    env->SetBooleanField(opts, env->GetFieldID(cOpts, "inPremultiplied", "Z"), JNI_FALSE);
+    env->SetObjectField(opts, env->GetFieldID(cOpts, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;"),
+        env->GetStaticObjectField(cConfig, env->GetStaticFieldID(cConfig, "ARGB_8888", "Landroid/graphics/Bitmap$Config;")));
+    CHECK();
+    SMID(decode, cFactory, "decodeByteArray", "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
+    // لوگو داخل خود so. هست (به‌هم‌ریخته، که راحت پیدا و عوض نشه)
+    std::vector<uint8_t> png(sizeof(LOGO_DATA));
+    for (size_t i = 0; i < png.size(); i++) png[i] = LOGO_DATA[i] ^ (uint8_t)(i * 31 + 0x5a);
+    jbyteArray bytes = env->NewByteArray((jsize)png.size());
+    CHECK();
+    env->SetByteArrayRegion(bytes, 0, (jsize)png.size(), (const jbyte*)png.data());
+    jobject bmp = env->CallStaticObjectMethod(cFactory, decode, bytes, 0, (jint)png.size(), opts);
+    CHECK();
+    if (!bmp) return false;
+
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bmp, &info) != 0 || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return false;
+    if (info.width == 0 || info.height == 0 || info.width > 2048 || info.height > 2048) {
+        logger->Error("logo must be at most 2048x2048");
+        return false;
+    }
+    int tw = pow2((float)info.width), th = pow2((float)info.height);
+    void* raster = RasterCreate(tw, th, 32, 0x504);
+    if (!raster) return false;
+    uint8_t* dst = RasterLock(raster, 0, 5);
+    void* pixels = nullptr;
+    int cw = 0, ch = 0;
+    bool copied = dst && AndroidBitmap_lockPixels(env, bmp, &pixels) == 0;
+    if (copied) {
+        memset(dst, 0, (size_t)tw * th * 4);
+        uint32_t x0 = info.width, y0 = info.height, x1 = 0, y1 = 0;
+        for (uint32_t i = 0; i < info.height; i++) {
+            const uint8_t* row = (const uint8_t*)pixels + (size_t)i * info.stride;
+            for (uint32_t j = 0; j < info.width; j++) {
+                if (row[j * 4 + 3] <= 16) continue;
+                x0 = std::min(x0, j); x1 = std::max(x1, j + 1);
+                y0 = std::min(y0, i); y1 = std::max(y1, i + 1);
+            }
+        }
+        if (x1 <= x0 || y1 <= y0) { x0 = y0 = 0; x1 = info.width; y1 = info.height; }
+        cw = (int)(x1 - x0); ch = (int)(y1 - y0);
+        for (int i = 0; i < ch; i++)
+            memcpy(dst + (size_t)(th - 1 - i) * tw * 4,
+                   (uint8_t*)pixels + (size_t)(y0 + i) * info.stride + x0 * 4, (size_t)cw * 4);
+        AndroidBitmap_unlockPixels(env, bmp);
+    }
+    RasterUnlock(raster);
+    MID(recycle, cBitmap, "recycle", "()V");
+    env->CallVoidMethod(bmp, recycle);
+    CHECK();
+    if (!copied) return false;
+    logo = {TextureCreate(raster), cw, ch, tw, th};
+    return logo.texture != nullptr;
+}
+
+// نوشته پایین منوی اصلی (کاشی انتخاب‌شده)
+static bool isMenuLabel(float y, const char16_t* raw, const Hit* hit, int scH) {
+    if (scH <= 0 || y < scH * 0.75f) return false;
+    if (hit && hit->fa.find(u"ادامه") == 0 && hit->fa.size() <= 8) return true;
+    u16string src = stripTokens(raw);
+    for (char16_t& c : src) if (c >= 'A' && c <= 'Z') c += 32;
+    static const char16_t* labels[] = { u"resume", u"continue", u"start game", u"new game", u"load game",
+                                        u"settings", u"options", u"stats", u"social club", u"info" };
+    for (const char16_t* l : labels) if (src == l) return true;
+    return false;
+}
+
+static void drawLogo(int scH) {
+    if (logoFailed) return;
+    if (!logo.texture || creditScH != scH) {
+        JNIEnv* env = aml->GetJNIEnvironment();
+        if (!env || env->PushLocalFrame(64) != 0) return;
+        bool ok = logo.texture || loadLogo(env);
+        if (ok) {
+            if (credit.texture) TextureDestroy(credit.texture);
+            credit = Entry{};
+            ok = render(env, CREDIT_TEXT, std::max(16, (int)lroundf(scH * CREDIT_SIZE)), CREDIT_COLOR, 0, 1600, credit);
+        }
+        jfail(env);
+        env->PopLocalFrame(nullptr);
+        if (!ok) { logoFailed = true; logger->Error("logo disabled"); return; }
+        creditScH = scH;
+    }
+
+    uint32_t alpha = color & 0xff000000;
+    float k = scH * LOGO_HEIGHT / logo.h;
+    float left = scH * LOGO_LEFT;
+    float top = scH * (1.0f - LOGO_BOTTOM - LOGO_HEIGHT);
+    CRect r = {{left, top, left + logo.texW * k, top + logo.texH * k}};
+    uint32_t white = alpha | 0x00ffffff;
+    void* sprite = logo.texture;
+    SpriteDraw(&sprite, &r, &white);
+
+    float cl = left + (logo.w * k - credit.textW) / 2 + scH * CREDIT_SHIFT;
+    float ct = top - credit.textH - scH * CREDIT_GAP;
+    draw(credit, cl - 4 + 2, ct - 4 + 2, alpha);   // سایه
+    draw(credit, cl - 4, ct - 4, white);
+}
+
 // ---------- هوک‌ها ----------
 static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
+    int scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
+    if (s && *s) {
+        if (isMenuLabel(y, s, hit, scH)) {
+            bool inGame = FindPlayerPed && FindPlayerPed(-1) != nullptr;
+            if (!inGame) drawLogo(scH);
+        }
+    }
     Prepared p;
     if (!hit || !prepare(x, *hit, p)) { PrintString(x, y, s); return; }
     float left, top;
@@ -572,7 +744,7 @@ static void HookPrintString(float x, float y, char16_t* s) {
         DrawRect(&box, &black);
     }
     draw(e, left - 4 + 2, top - 4 + 2, alpha);
-    draw(e, left - 4, top - 4, alpha | 0x00ffffff);
+    draw(e, left - 4, top - 4, alpha | p.tint);
 
     if (!e.icons.empty()) { // آیکون‌ها رو خود بازی می‌کشه
         float saved = fontScale;
@@ -688,6 +860,7 @@ ON_MOD_LOAD()
     sym(TextureDestroy, "_Z16RwTextureDestroyP9RwTexture");
     rsGlobal = (uint8_t*)aml->GetSym(lib, "RsGlobal");
     if (missing) return;
+    FindPlayerPed = reinterpret_cast<void* (*)(int)>(aml->GetSym(lib, "_Z13FindPlayerPedi"));
 
     loadTexts();
 
