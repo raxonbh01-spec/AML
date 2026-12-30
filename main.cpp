@@ -16,6 +16,8 @@
 #include <vector>
 #include <unordered_map>
 
+#include "logo_data.h"
+
 MYMOD(net.gtasa.persian, GTASA Persian, 1.0, user)
 NEEDGAME(com.rockstargames.gtasa)
 
@@ -642,9 +644,6 @@ static int creditScH;
 static bool logoFailed;
 
 static bool loadLogo(JNIEnv* env) {
-    string path = dataDir + "logo.png";
-    if (access(path.c_str(), R_OK) != 0) { logger->Error("logo.png not found in %s", dataDir.c_str()); dbg("logo.png not found"); return false; }
-
     CLS(cFactory, "android/graphics/BitmapFactory");
     CLS(cOpts, "android/graphics/BitmapFactory$Options");
     CLS(cBitmap, "android/graphics/Bitmap");
@@ -656,15 +655,21 @@ static bool loadLogo(JNIEnv* env) {
     env->SetObjectField(opts, env->GetFieldID(cOpts, "inPreferredConfig", "Landroid/graphics/Bitmap$Config;"),
         env->GetStaticObjectField(cConfig, env->GetStaticFieldID(cConfig, "ARGB_8888", "Landroid/graphics/Bitmap$Config;")));
     CHECK();
-    SMID(decode, cFactory, "decodeFile", "(Ljava/lang/String;Landroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
-    jobject bmp = env->CallStaticObjectMethod(cFactory, decode, env->NewStringUTF(path.c_str()), opts);
+    SMID(decode, cFactory, "decodeByteArray", "([BIILandroid/graphics/BitmapFactory$Options;)Landroid/graphics/Bitmap;");
+    // لوگو داخل خود so. هست (به‌هم‌ریخته، که راحت پیدا و عوض نشه)
+    std::vector<uint8_t> png(sizeof(LOGO_DATA));
+    for (size_t i = 0; i < png.size(); i++) png[i] = LOGO_DATA[i] ^ (uint8_t)(i * 31 + 0x5a);
+    jbyteArray bytes = env->NewByteArray((jsize)png.size());
+    CHECK();
+    env->SetByteArrayRegion(bytes, 0, (jsize)png.size(), (const jbyte*)png.data());
+    jobject bmp = env->CallStaticObjectMethod(cFactory, decode, bytes, 0, (jint)png.size(), opts);
     CHECK();
     if (!bmp) return false;
 
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bmp, &info) != 0 || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return false;
     if (info.width == 0 || info.height == 0 || info.width > 2048 || info.height > 2048) {
-        logger->Error("logo.png must be at most 2048x2048");
+        logger->Error("logo must be at most 2048x2048");
         return false;
     }
     int tw = pow2((float)info.width), th = pow2((float)info.height);
@@ -898,6 +903,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (build 6)");
+    dbg("mod loaded (build 7)");
     logger->Info("loaded");
 }
