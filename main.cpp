@@ -25,6 +25,7 @@ using std::string;
 using std::u16string;
 
 static const float ICON_SCALE = 1.6f;   // اندازه آیکون دکمه وسط متن
+static const float TEXT_LIFT = 0.35f;  // بالا بردن متن‌های چپ‌چین و راست‌چین (نسبت به اندازه فونت)
 static const uint32_t BOX_ALPHA = 160;  // تیرگی کادر زیرنویس
 
 struct CRect { float v[4]; };
@@ -332,7 +333,7 @@ static Parsed parseTags(const u16string& s, RGB base, int iconSpaces) {
 static jint argb(RGB c) { return (jint)(0xff000000u | (c.r << 16) | (c.g << 8) | c.b); }
 
 struct Icon { float x, y; u16string tag; };
-struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; uint32_t used; bool wrapped; bool logged; };
+struct Entry { void* sprite; void* texture; int w, h; float textW, textH; std::vector<Icon> icons; uint32_t used; bool wrapped; };
 
 static jobject typeface;
 static bool failed;
@@ -613,10 +614,12 @@ static void place(float x, float y, const Prepared& p, float& left, float& top) 
     if (p.align == 0) left = x - p.e->textW / 2;
     else if (p.align == 2) left = x - p.e->textW;
     top = y;
+    // حروف فارسی پایین‌تر از حروف بازی میفتن
+    if (p.align != 0) top = std::max(0.0f, y - roundf(p.size * TEXT_LIFT));
     if (p.scW > 0) {
         float m = roundf(p.size * 0.2f);
         left = std::max(m, std::min(left, p.scW - p.e->textW - m));
-        top = std::min(y, p.scH - p.e->textH - m);
+        top = std::min(top, p.scH - p.e->textH - m);
     }
 }
 
@@ -766,13 +769,6 @@ static void HookPrintString(float x, float y, char16_t* s) {
     float left, top;
     place(x, y, p, left, top);
     Entry& e = *p.e;
-    if (!e.logged) { // برای پیدا کردن متن‌هایی که روی هم میفتن
-        e.logged = true;
-        char info[192];
-        snprintf(info, sizeof(info), "pos x=%.0f y=%.0f left=%.0f top=%.0f orient=%d wrap=%.0f centre=%.0f scale=%.2f size=%d text=%.0fx%.0f screen=%dx%d | ",
-                 x, y, left, top, p.align, wrapX, centreSize, fontScale, p.size, e.textW, e.textH, p.scW, p.scH);
-        dbg(info + narrow(s) + " => " + narrow(hit->fa));
-    }
     uint32_t alpha = color & 0xff000000;
     if (p.align == 0 && p.scH > 0 && top > p.scH * 0.6f) {
         CRect box = {{left - p.size * 0.4f, top - p.size * 0.1f,
@@ -910,6 +906,6 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
-    dbg("mod loaded (build 8)");
+    dbg("mod loaded (build 9)");
     logger->Info("loaded");
 }
