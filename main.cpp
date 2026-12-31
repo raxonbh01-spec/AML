@@ -33,7 +33,7 @@ struct RGB { uint8_t r, g, b; };
 static void  (*PrintString)(float, float, char16_t*);
 static void  (*GetTextRect)(CRect*, float, float, char16_t*);
 static int   (*GetNumberLines)(float, float, char16_t*);
-static void  (*SetColor)(uint32_t);
+static void  (*SetColor)(uintptr_t);
 static void  (*SetOrientation)(uint8_t);
 static void  (*SetWrapx)(float);
 static void  (*SetCentreSize)(float);
@@ -541,8 +541,8 @@ static void trimCache() {
 
 static bool prepare(float x, const Hit& hit, Prepared& p) {
     p.size = std::max(16, (int)lroundf(GetHeight(false)));
-    p.scW = rsGlobal ? *(int*)(rsGlobal + 4) : 0;
-    p.scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
+    p.scW = rsGlobal ? *(int*)(rsGlobal + sizeof(void*)) : 0;
+    p.scH = rsGlobal ? *(int*)(rsGlobal + sizeof(void*) + 4) : 0;
     p.align = orient;
 
     int maxW = 1600;
@@ -742,7 +742,7 @@ static bool isStatLabel(float x, float y, const Prepared& p) {
 // ---------- هوک‌ها ----------
 static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
-    int scH = rsGlobal ? *(int*)(rsGlobal + 8) : 0;
+    int scH = rsGlobal ? *(int*)(rsGlobal + sizeof(void*) + 4) : 0;
     if (s && *s) {
         if (isMenuLabel(y, s, hit, scH)) {
             bool inGame = FindPlayerPed && FindPlayerPed(-1) != nullptr;
@@ -803,14 +803,15 @@ static int HookGetNumberLines(float x, float y, char16_t* s) {
 }
 
 // CRGBA ممکنه به صورت اشاره‌گر یا مقدار بیاد؛ یه بار تشخیص میدیم
-static void HookSetColor(uint32_t v) {
+static void HookSetColor(uintptr_t v) {
     static int isPointer = -1;
     if (isPointer < 0) {
-        uintptr_t page = (uintptr_t)v & ~(uintptr_t)4095;
+        uintptr_t size = (uintptr_t)sysconf(_SC_PAGESIZE);
+        uintptr_t page = v & ~(size - 1);
         unsigned char vec;
-        isPointer = page != 0 && mincore((void*)page, 4096, &vec) == 0;
+        isPointer = page != 0 && mincore((void*)page, size, &vec) == 0;
     }
-    color = isPointer ? *(uint32_t*)(uintptr_t)v : v;
+    color = isPointer ? *(uint32_t*)v : (uint32_t)v;
     SetColor(v);
 }
 static void HookSetOrientation(uint8_t o) { orient = o; SetOrientation(o); }
@@ -833,10 +834,11 @@ static int hookGot(void* target, void* repl, void** orig) {
         if (perm[0] != 'r' || perm[2] == 'x') continue;
         for (uintptr_t* p = (uintptr_t*)a; p < (uintptr_t*)b; p++) {
             if ((*p & ~(uintptr_t)1) != ((uintptr_t)target & ~(uintptr_t)1)) continue;
-            void* page = (void*)((uintptr_t)p & ~(uintptr_t)4095);
-            if (mprotect(page, 4096, PROT_READ | PROT_WRITE)) continue;
+            size_t size = (size_t)sysconf(_SC_PAGESIZE); // بعضی گوشی‌ها ۱۶ کیلوبایتیه
+            void* page = (void*)((uintptr_t)p & ~(uintptr_t)(size - 1));
+            if (mprotect(page, size, PROT_READ | PROT_WRITE)) continue;
             *p = (uintptr_t)repl;
-            if (perm[1] != 'w') mprotect(page, 4096, PROT_READ);
+            if (perm[1] != 'w') mprotect(page, size, PROT_READ);
             count++;
         }
     }
