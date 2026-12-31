@@ -732,6 +732,13 @@ static bool isRank(const char16_t* raw) {
     return end == u"ST" || end == u"ND" || end == u"RD" || end == u"TH";
 }
 
+// اسم مهارت (چربی، عضله، ...) تو کادر بالا سمت چپ که زیرش نوار داره
+static const float STAT_LIFT = 0.5f;  // چقدر بالا بره (نسبت به اندازه فونت)
+static bool isStatLabel(float x, float y, const Prepared& p) {
+    return p.align == 1 && x < p.scW * 0.25f && y < p.scH * 0.15f     // جای کادر راهنما
+        && p.e->textW < p.size * 7 && p.e->textH < p.size * 2;         // فقط اسم کوتاه، نه جمله
+}
+
 // ---------- هوک‌ها ----------
 static void HookPrintString(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
@@ -747,6 +754,7 @@ static void HookPrintString(float x, float y, char16_t* s) {
     float left, top;
     place(x, y, p, left, top);
     if (p.align == 2 && isRank(s)) top -= roundf(p.size * RANK_LIFT); // تا به زمان زیرش نچسبه
+    if (isStatLabel(x, y, p)) top -= roundf(p.size * STAT_LIFT); // تا نوار روش نیفته
     Entry& e = *p.e;
     uint32_t alpha = color & 0xff000000;
     if (p.align == 0 && p.scH > 0 && top > p.scH * 0.6f) {
