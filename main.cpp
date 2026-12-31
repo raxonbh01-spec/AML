@@ -597,6 +597,20 @@ static void draw(Entry& e, float left, float top, uint32_t packed) {
     SpriteDraw(&sprite, &r, &packed);
 }
 
+static const float OUTLINE = 0.055f;  // ضخامت حاشیه مشکی (نسبت به اندازه فونت)، 0 = بدون حاشیه
+
+// متن با حاشیه مشکی مثل خود بازی، تا رنگ‌ها پررنگ دیده بشن
+static void drawText(Entry& e, float left, float top, int size, uint32_t alpha, uint32_t tint) {
+    float r = OUTLINE > 0 ? std::max(2.0f, roundf(size * OUTLINE)) : 0;
+    if (r > 0) {
+        float d = r * 0.71f;
+        const float off[8][2] = {{-r, 0}, {r, 0}, {0, -r}, {0, r}, {-d, -d}, {d, -d}, {-d, d}, {d, d}};
+        for (auto& o : off) draw(e, left + o[0], top + o[1], alpha);
+    }
+    draw(e, left, top, alpha | tint);
+    draw(e, left, top, alpha | tint); // دوبار، تا لبه حروف کم‌رنگ نشه
+}
+
 // ---------- لوگوی مترجم تو منو ----------
 // همه اندازه‌ها نسبت به ارتفاع صفحه
 static const float LOGO_LEFT   = 0.154f;  // فاصله لوگو از چپ
@@ -763,8 +777,7 @@ static void HookPrintString(float x, float y, char16_t* s) {
         uint32_t black = BOX_ALPHA << 24;
         DrawRect(&box, &black);
     }
-    draw(e, left - 4 + 2, top - 4 + 2, alpha);
-    draw(e, left - 4, top - 4, alpha | p.tint);
+    drawText(e, left - 4, top - 4, p.size, alpha, p.tint);
 
     if (!e.icons.empty()) { // آیکون‌ها رو خود بازی می‌کشه
         float saved = fontScale;
