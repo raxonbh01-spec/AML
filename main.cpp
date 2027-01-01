@@ -812,7 +812,10 @@ static int HookGetNumberLines(float x, float y, char16_t* s) {
     const Hit* hit = failed ? nullptr : lookup(s);
     Prepared p;
     if (!hit || !prepare(x, *hit, p)) return GetNumberLines(x, y, s);
-    return std::max(1, (int)ceilf(p.e->textH / p.size - 0.3f));
+    int game = GetNumberLines(x, y, s);
+    // متن یه‌خطی (مثل اسم مهارت): عدد خود بازی، وگرنه اعلان پیشرفت خراب میشه
+    if (p.e->textH < p.size * 2.2f) return game;
+    return std::max(game, (int)ceilf(p.e->textH / p.size - 0.3f));
 }
 
 // CRGBA ممکنه به صورت اشاره‌گر یا مقدار بیاد؛ یه بار تشخیص میدیم
@@ -905,7 +908,7 @@ ON_MOD_LOAD()
     if (!hookGot(aCentre, (void*)HookSetCentreSize, (void**)&SetCentreSize)) logger->Error("no GOT entry: SetCentreSize");
     if (!hookGot(aScale, (void*)HookSetScale, (void**)&SetScale)) logger->Error("no GOT entry: SetScale");
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
-    // خاموش: اعلان پیشرفت مهارت رو خراب می‌کرد | aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
+    aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
     logger->Info("loaded");
 }
