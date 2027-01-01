@@ -904,8 +904,8 @@ ON_MOD_LOAD()
     if (!hookGot(aWrap, (void*)HookSetWrapx, (void**)&SetWrapx)) logger->Error("no GOT entry: SetWrapx");
     if (!hookGot(aCentre, (void*)HookSetCentreSize, (void**)&SetCentreSize)) logger->Error("no GOT entry: SetCentreSize");
     if (!hookGot(aScale, (void*)HookSetScale, (void**)&SetScale)) logger->Error("no GOT entry: SetScale");
-    // تست: aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
-    // تست: aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
+    aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
+    // خاموش: اعلان پیشرفت مهارت رو خراب می‌کرد | aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
     logger->Info("loaded");
 }
