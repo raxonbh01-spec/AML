@@ -832,6 +832,26 @@ static void HookSetWrapx(float v) { wrapX = v; SetWrapx(v); }
 static void HookSetCentreSize(float v) { centreSize = v; SetCentreSize(v); }
 static void HookSetScale(float v) { fontScale = v; SetScale(v); }
 
+// ---------- لاگ موقت برای کادر مهارت ----------
+static void (*AddHelp)(uint8_t*, uint16_t*, bool, uint16_t, float, float, uint32_t);
+static void HookAddHelp(uint8_t* w, uint16_t* s, bool q, uint16_t stat, float a, float b, uint32_t c) {
+    AddHelp(w, s, q, stat, a, b, c);
+    int used = 0;
+    for (int i = 0; i < 10; i++) used += *(const uint16_t*)(w + 0xb8 + i * 0x334) != 0;
+    logger->Info("HELP add stat=%u used=%d state=%d", stat, used, *(const int*)(w + 0x9c));
+}
+static void (*ProcessTop)(uint8_t*);
+static void HookProcessTop(uint8_t* w) {
+    ProcessTop(w);
+    static int last = -1, frames = 0;
+    int state = *(const int*)(w + 0x9c);
+    if (state != last) { last = state; frames = 0; }
+    else if (state == 0 || ++frames % 120) return;
+    logger->Info("HELP state=%d alpha=%.2f timer=%.2f duration=%.2f lines=%.2f box=%.2f", state,
+        *(const float*)(w + 0x90), *(const float*)(w + 0x98), *(const float*)(w + 0x3d8),
+        *(const float*)(w + 0xa0), *(const float*)(w + 0xa4));
+}
+
 static void* lib;
 
 // تابع‌های کوچیک رو دستکاری نمی‌کنیم؛ فقط آدرسشون تو GOT عوض میشه
@@ -907,5 +927,9 @@ ON_MOD_LOAD()
     aml->Hook(aRect, (void*)HookGetTextRect, (void**)&GetTextRect);
     aml->Hook(aLines, (void*)HookGetNumberLines, (void**)&GetNumberLines);
     aml->Hook(aPrint, (void*)HookPrintString, (void**)&PrintString);
+    void* aAdd = (void*)aml->GetSym(lib, "_ZN15CWidgetHelpText17AddMessageToQueueEPtbtffj");
+    void* aTop = (void*)aml->GetSym(lib, "_ZN15CWidgetHelpText15ProcessTopStyleEv");
+    if (aAdd) aml->Hook(aAdd, (void*)HookAddHelp, (void**)&AddHelp);
+    if (aTop) aml->Hook(aTop, (void*)HookProcessTop, (void**)&ProcessTop);
     logger->Info("loaded");
 }
